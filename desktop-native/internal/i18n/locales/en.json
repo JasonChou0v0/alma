@@ -3647,6 +3647,12 @@
             "conversationIdPlaceholder": "e.g. wxid_xxxxx"
         },
         "dingtalk": {
+            "strictAccess": "Require UnionID",
+            "strictAccessDescription": "Members can only chat. Groups must also be listed. Turning this off restores legacy access, including Agent tools.",
+            "memberList": "Member UnionIDs",
+            "memberHint": "An empty list blocks everyone. Use UnionIDs, not staff IDs. For missing IDs in private chats, grant read access to member information.",
+            "adminList": "Administrator UnionIDs",
+            "adminHint": "Only members on both lists have full Agent and file access. Group replies are visible to the whole group.",
             "brand": "DingTalk",
             "bot": "DingTalk Bot",
             "enableBot": "Enable DingTalk Bot",

@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +50,8 @@ type Config struct {
 	APIBase, OAPIBase string
 	// Backoff is the Stream's first wait before dialling again (0: 2 s).
 	Backoff time.Duration
+	// MemberText is a direct, tool-free model call. Never use the Agent as a fallback.
+	MemberText MemberText
 }
 
 // Service is the server's DingTalk slot.
@@ -126,6 +127,9 @@ type Settings struct {
 	AllowlistOnly  bool
 	AllowedUserIDs []string // staff ids (or sender ids)
 	AllowedChatIDs []string // group conversation ids (cid…)
+	// StrictAccess supersedes both legacy switches and sender identifiers.
+	StrictAccess                   bool
+	AllowedUnionIDs, AdminUnionIDs []string
 }
 
 // ReadSettings reads settings.dingtalk.
@@ -143,6 +147,10 @@ func ReadSettings(st *jsonx.Object) Settings {
 	s.AllowlistOnly = jsonx.Truthy(d.Val("allowlistOnly"))
 	s.AllowedUserIDs = ids(d.Val("allowedUserIds"))
 	s.AllowedChatIDs = ids(d.Val("allowedChatIds"))
+	// Only an explicit false (or an absent key on old installations) selects legacy mode.
+	s.StrictAccess = d.Has("strictAccess") && d.Val("strictAccess") != false
+	s.AllowedUnionIDs = ids(d.Val("allowedUnionIds"))
+	s.AdminUnionIDs = ids(d.Val("adminUnionIds"))
 	return s
 }
 
@@ -221,6 +229,11 @@ func (s *Service) SettingsWritten(previous, current *jsonx.Object) {
 		prev = previous.Val("dingtalk")
 	}
 	if jsonx.MarshalString(prev) != jsonx.MarshalString(current.Val("dingtalk")) {
+		// Invalidate the old policy synchronously. A lookup, queued message or
+		// completion must not outlive the policy that admitted it.
+		s.life.Lock()
+		s.stopBridge()
+		s.life.Unlock()
 		s.Restart()
 	}
 }
@@ -326,6 +339,8 @@ func (s *Service) TargetFor(chatID string) Target {
 
 type turn struct {
 	threadID, chatID string
+	owner            string
+	target           Target
 	startedAt        time.Time
 }
 
@@ -349,6 +364,7 @@ type bridge struct {
 	targets   map[string]Target // by chat id
 	seen      map[string]bool   // message ids (the gateway may send one again)
 	seenOrder []string
+	members   map[memberKey]*memberSession // protected by mu, scoped to this bridge
 
 	wsMu   sync.Mutex
 	wsOpen bool
@@ -362,7 +378,8 @@ func newBridge(s *Service, set Settings) *bridge {
 		ctx: ctx, cancel: cancel, inbox: make(chan *Message, 64),
 		pending: map[string]*turn{}, delivered: map[string]string{},
 		targets: map[string]Target{}, seen: map[string]bool{},
-		wsOut: make(chan []byte, 64),
+		wsOut:   make(chan []byte, 64),
+		members: make(map[memberKey]*memberSession),
 	}
 }
 
@@ -426,12 +443,13 @@ func (b *bridge) start() {
 }
 
 func (b *bridge) stop() {
+	b.cancel()
 	b.mu.Lock()
 	b.running = false
 	b.connected = false
 	b.pending = map[string]*turn{}
+	clear(b.members)
 	b.mu.Unlock()
-	b.cancel()
 }
 
 func (b *bridge) inboxLoop() {
@@ -442,7 +460,7 @@ func (b *bridge) inboxLoop() {
 		case m := <-b.inbox:
 			if err := b.handle(m); err != nil && b.ctx.Err() == nil {
 				b.logf("message failed: %v", err)
-				b.reply(m.Target(), "⚠️ "+err.Error())
+				b.reply(m.Target(), "⚠️ 处理失败，请检查本机日志。")
 			}
 		}
 	}
@@ -467,33 +485,6 @@ func (b *bridge) firstSeen(id string) bool {
 	return true
 }
 
-func (b *bridge) allowed(m *Message) bool {
-	if !b.set.AllowlistOnly {
-		return true
-	}
-	if m.IsGroup() {
-		return slices.Contains(b.set.AllowedChatIDs, m.ConversationID)
-	}
-	for _, u := range b.set.AllowedUserIDs {
-		if u == m.SenderStaffID || u == m.SenderID {
-			return true
-		}
-	}
-	return false
-}
-
-// idField names the id the allowlist checked: allowedChatIds for a group,
-// allowedUserIds for a user.
-func idField(kind string, m *Message) string {
-	if kind == "group" {
-		return "chatId"
-	}
-	if m.SenderStaffID != "" {
-		return "staffId"
-	}
-	return "senderId"
-}
-
 const helpText = "/new — start a new conversation (新对话)\n/help — this help"
 
 // handle is one robot message: a command, or a turn.
@@ -504,39 +495,50 @@ func (b *bridge) handle(m *Message) error {
 	b.mu.Lock()
 	b.lastEvent = b.nowMS()
 	b.mu.Unlock()
-	if !b.allowed(m) {
-		kind, id := "user", m.UserID()
-		if m.IsGroup() {
-			kind, id = "group", m.ConversationID
-		}
-		// Say who, so the right id can go on the list (Discord: Jason): a
-		// group by its chat id, a user by staff id or, from another
-		// organisation, the "$:LWCP_v1:" sender id.
-		b.logf("ignored a message from %s %q (%s %s) not on the allowlist", kind, m.SenderNick, idField(kind, m), id)
-		preview := "[" + m.MsgType + "]"
-		if text, _ := m.Body(); text != "" {
-			preview = text
-		}
-		if m.SenderNick != "" && kind == "user" {
-			preview = m.SenderNick + ": " + preview
-		} else if m.ConversationName != "" && kind == "group" {
-			preview = m.ConversationName + ": " + preview
-		}
-		b.s.noteBlocked(kind, id, cut16(preview, 60), b.nowMS())
+	if b.ctx.Err() != nil || (m.ConversationType != "1" && m.ConversationType != "2") || strings.TrimSpace(m.ChatID()) == "" {
+		return nil
+	}
+	if b.set.StrictAccess && m.SenderUnionID == "" && !m.IsGroup() {
+		ctx, cancel := b.opCtx()
+		resolved := *m
+		resolved.SenderUnionID = b.api.resolveUnionID(ctx, m)
+		cancel()
+		m = &resolved
+	}
+	if !b.policyCurrent() {
+		return nil
+	}
+	switch b.set.role(m) {
+	case denied:
+		b.blockedSender(m)
+		return nil
+	case member:
+		b.handleMember(m)
+		return nil
+	case agent:
+		// Only authorized Agent messages can update reply targets and enter /ws/threads.
+	default:
 		return nil
 	}
 	chatID := m.ChatID()
-	if chatID == "" {
-		return nil
-	}
 	target := m.Target()
 	b.mu.Lock()
 	b.targets[chatID] = target
 	b.mu.Unlock()
 	text, atts := m.Body()
-	switch strings.ToLower(strings.TrimSpace(text)) {
+	cmd := strings.ToLower(strings.TrimSpace(text))
+	if b.set.StrictAccess {
+		switch cmd {
+		case "/stop", "/new", "/reset", "/clear":
+			return b.resetAgent(m, cmd == "/stop")
+		case "/help", "/start":
+			b.reply(target, helpText+"\n/stop — 请求停止本人当前的 Agent 回合并切换到新对话")
+			return nil
+		}
+	}
+	switch cmd {
 	case "/new", "/reset", "/clear":
-		if err := b.endMapping(chatID); err != nil {
+		if err := b.endMapping(chatID, b.threadOwner(m)); err != nil {
 			return err
 		}
 		b.reply(target, "✅ New conversation started (已开始新对话)")
@@ -646,7 +648,7 @@ func or(vs ...any) any {
 }
 
 // mapping is the chat's thread, made (with its mapping) when it has none.
-func (b *bridge) mapping(chatID, title string, model, workspaceID any) (string, error) {
+func (b *bridge) mapping(chatID, owner, title string, model, workspaceID any) (string, error) {
 	db, err := b.db()
 	if err != nil {
 		return "", err
@@ -654,7 +656,7 @@ func (b *bridge) mapping(chatID, title string, model, workspaceID any) (string, 
 	ctx, cancel := b.opCtx()
 	defer cancel()
 	var threadID string
-	err = db.QueryRowContext(ctx, `SELECT thread_id FROM channel_mappings WHERE platform = ? AND external_chat_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`, Platform, chatID).Scan(&threadID)
+	err = db.QueryRowContext(ctx, `SELECT thread_id FROM channel_mappings WHERE platform = ? AND external_chat_id = ? AND external_user_id = ? AND is_active = 1 ORDER BY updated_at DESC LIMIT 1`, Platform, chatID, owner).Scan(&threadID)
 	if err == nil {
 		return threadID, nil
 	}
@@ -667,14 +669,14 @@ func (b *bridge) mapping(chatID, title string, model, workspaceID any) (string, 
 	}
 	now := b.s.cfg.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := db.ExecContext(ctx, `INSERT INTO channel_mappings (id, platform, external_chat_id, external_user_id, thread_id, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-		randomUUID(), Platform, chatID, chatID, threadID, now, now); err != nil {
+		randomUUID(), Platform, chatID, owner, threadID, now, now); err != nil {
 		return "", err
 	}
 	return threadID, nil
 }
 
 // endMapping is /new: the chat's next message starts a new thread.
-func (b *bridge) endMapping(chatID string) error {
+func (b *bridge) endMapping(chatID, owner string) error {
 	db, err := b.db()
 	if err != nil {
 		return err
@@ -682,7 +684,7 @@ func (b *bridge) endMapping(chatID string) error {
 	ctx, cancel := b.opCtx()
 	defer cancel()
 	now := b.s.cfg.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	_, err = db.ExecContext(ctx, `UPDATE channel_mappings SET is_active = 0, updated_at = ? WHERE platform = ? AND external_chat_id = ? AND is_active = 1`, now, Platform, chatID)
+	_, err = db.ExecContext(ctx, `UPDATE channel_mappings SET is_active = 0, updated_at = ? WHERE platform = ? AND external_chat_id = ? AND external_user_id = ? AND is_active = 1`, now, Platform, chatID, owner)
 	return err
 }
 
@@ -725,7 +727,11 @@ func (b *bridge) dispatch(m *Message, chatID, text string, images []string) erro
 	if name == "" {
 		name = "Chat"
 	}
-	threadID, err := b.mapping(chatID, "DingTalk · "+name, defaultModel, workspaceID)
+	if !b.policyCurrent() {
+		return nil
+	}
+	owner := b.threadOwner(m)
+	threadID, err := b.mapping(chatID, owner, "DingTalk · "+name, defaultModel, workspaceID)
 	if err != nil {
 		return err
 	}
@@ -753,14 +759,26 @@ func (b *bridge) dispatch(m *Message, chatID, text string, images []string) erro
 		parts = append(parts, obj("type", "file", "url", "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(data), "mediaType", mime))
 	}
 	userMessage := obj("role", "user", "parts", parts)
+	if !b.policyCurrent() {
+		return nil
+	}
 	b.mu.Lock()
-	if b.pending[threadID] != nil {
+	if active := b.pending[threadID]; active != nil {
+		if active.owner != owner || active.chatID != chatID {
+			b.mu.Unlock()
+			return errors.New("DingTalk turn owner changed")
+		}
+		active.target = m.Target()
 		b.mu.Unlock()
 		return b.wsSend("steer_generation", obj("threadId", threadID, "model", model, "userMessage", userMessage, "source", Platform))
 	}
-	b.pending[threadID] = &turn{threadID: threadID, chatID: chatID, startedAt: b.s.cfg.Now()}
+	b.pending[threadID] = &turn{threadID: threadID, chatID: chatID, owner: owner, target: m.Target(), startedAt: b.s.cfg.Now()}
 	b.mu.Unlock()
-	return b.wsSend("generate_response", obj("threadId", threadID, "model", model, "userMessage", userMessage, "ephemeralContext", Ephemeral(chatID, m.IsGroup(), m.ConversationName), "source", Platform))
+	err = b.wsSend("generate_response", obj("threadId", threadID, "model", model, "userMessage", userMessage, "ephemeralContext", Ephemeral(chatID, m.IsGroup(), m.ConversationName), "source", Platform))
+	if err != nil {
+		b.take(threadID)
+	}
+	return err
 }
 
 // Ephemeral is the turn's note on where the message came from.
@@ -803,6 +821,9 @@ func (b *bridge) wsIsOpen() bool {
 }
 
 func (b *bridge) wsSend(typ string, data *jsonx.Object) error {
+	if err := b.ctx.Err(); err != nil {
+		return err
+	}
 	raw := jsonx.Marshal(obj("type", typ, "data", data))
 	b.wsMu.Lock()
 	defer b.wsMu.Unlock()
@@ -947,16 +968,6 @@ func (b *bridge) take(threadID string) *turn {
 	return t
 }
 
-func (b *bridge) targetOf(chatID string) Target {
-	b.mu.Lock()
-	t, ok := b.targets[chatID]
-	b.mu.Unlock()
-	if ok {
-		return t
-	}
-	return b.s.TargetFor(chatID)
-}
-
 // complete sends the turn's answer to its chat.
 func (b *bridge) complete(threadID, assistantMessageID string) {
 	t := b.take(threadID)
@@ -996,11 +1007,11 @@ func (b *bridge) complete(threadID, assistantMessageID string) {
 			answerID, answer = id, mo
 			break
 		}
-		if answer == nil {
+		if !b.set.StrictAccess && answer == nil {
 			answerID, answer = id, mo // the last one, unless the named one turns up
 		}
 	}
-	if answer == nil {
+	if answer == nil || b.ctx.Err() != nil {
 		return
 	}
 	b.mu.Lock()
@@ -1015,11 +1026,17 @@ func (b *bridge) complete(threadID, assistantMessageID string) {
 	if cut := cut16(text, maxReplyChars); cut != text {
 		text = cut + "\n…"
 	}
-	target := b.targetOf(t.chatID)
+	if !b.policyCurrent() {
+		return
+	}
+	target := t.target
 	if text != "" {
 		b.reply(target, text)
 	}
 	for _, f := range files {
+		if !b.policyCurrent() {
+			return
+		}
 		ctx, cancel := context.WithTimeout(b.ctx, 2*time.Minute)
 		var err error
 		if isImage(f) {
@@ -1040,10 +1057,14 @@ func (b *bridge) fail(threadID, msg string) {
 	if t == nil {
 		return
 	}
-	b.reply(b.targetOf(t.chatID), "⚠️ "+msg)
+	b.logf("generation failed: %s", msg)
+	b.reply(t.target, "⚠️ 生成失败，请检查本机日志。")
 }
 
 func (b *bridge) reply(t Target, text string) {
+	if !b.policyCurrent() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(b.ctx, time.Minute)
 	defer cancel()
 	if err := b.api.SendMarkdown(ctx, t, "", text); err != nil {

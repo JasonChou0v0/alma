@@ -92,7 +92,7 @@ var chDefaults = map[string]map[string]any{
 	"lark":     {"enabled": false, "defaultModel": "", "replyInThread": false, "allowlistOnly": false, "allowedUserIds": []any{}, "allowedChatIds": []any{}, "noMentionChatIds": []any{}},
 	"weixin":   {"enabled": false, "defaultModel": ""},
 	"raft":     {"enabled": false, "credential": "", "defaultModel": ""},
-	"dingtalk": {"enabled": false, "clientId": "", "clientSecret": "", "defaultModel": "", "allowlistOnly": false, "allowedUserIds": []any{}, "allowedChatIds": []any{}},
+	"dingtalk": {"enabled": false, "clientId": "", "clientSecret": "", "defaultModel": "", "allowlistOnly": false, "allowedUserIds": []any{}, "allowedChatIds": []any{}, "strictAccess": false, "allowedUnionIds": []any{}, "adminUnionIds": []any{}},
 }
 
 // chStrList is an ID list as the TSX normalises it: an array, or a JSON

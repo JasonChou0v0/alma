@@ -1857,6 +1857,8 @@ func New(cfg Config) *Server {
 	// yetone/alma-releases#960: the DingTalk robot (Stream mode). Node has
 	// none, so its routes always answer.
 	s.Dingtalk = dingtalk.New(dingtalk.Config{
+		MemberText: dingtalkMemberText(&toolgen.Service{DB: s.DB, Net: &providers.Streamer{DB: s.DB, ResolveSystemProxy: s.systemProxy}}),
+
 		DB:       s.DB,
 		Settings: s.Settings.Stored,
 		DataDir:  s.cfg.DataDir,

@@ -111,11 +111,22 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 				}
 				a.chModelField(c.Key("dt-model"), p, st, "dingtalk", i18n.T("settings.weixin.defaultModel", "Default Model"),
 					q("defaultModelDescription", "AI model for DingTalk conversations. Falls back to the global default if not set."), i18n.T("settings.weixin.selectModelPlaceholder", "Select model..."))
-				if wl := s.on("dingtalk.allowlistOnly"); chSwitchRow(c, p, q("allowlistOnly", "Only Answer the Allowlist"), q("allowlistOnlyDescription", "Only allowlisted users and allowlisted groups get a reply"), wl, nil) {
-					chUpdate(s, "dingtalk", "allowlistOnly", !wl)
+				strict := s.on("dingtalk.strictAccess")
+				if chSwitchRow(c, p, q("strictAccess", "Require UnionID"), q("strictAccessDescription", "Members can only chat. Groups must also be listed. Turning this off restores legacy access, including Agent tools."), strict, nil) {
+					chUpdate(s, "dingtalk", "strictAccess", !strict)
 				}
-				if s.on("dingtalk.allowlistOnly") {
-					a.chIDList(c, p, st, "dingtalk", "allowedUserIds", nil, q("userAllowlist", "User Allowlist"), "", q("userIdPlaceholder", "User ID (staffId)"), nil)
+				if strict {
+					a.chIDList(c, p, st, "dingtalk", "allowedUnionIds", nil, q("memberList", "Member UnionIDs"), q("memberHint", "An empty list blocks everyone. Use UnionIDs, not staff IDs. For missing IDs in private chats, grant read access to member information."), "UnionID", nil)
+					a.chIDList(c, p, st, "dingtalk", "adminUnionIds", nil, q("adminList", "Administrator UnionIDs"), q("adminHint", "Only members on both lists have full Agent and file access. Group replies are visible to the whole group."), "UnionID", nil)
+				} else {
+					if wl := s.on("dingtalk.allowlistOnly"); chSwitchRow(c, p, q("allowlistOnly", "Only Answer the Allowlist"), q("allowlistOnlyDescription", "Only allowlisted users and allowlisted groups get a reply"), wl, nil) {
+						chUpdate(s, "dingtalk", "allowlistOnly", !wl)
+					}
+					if s.on("dingtalk.allowlistOnly") {
+						a.chIDList(c, p, st, "dingtalk", "allowedUserIds", nil, q("userAllowlist", "User Allowlist"), "", q("userIdPlaceholder", "User ID (staffId)"), nil)
+					}
+				}
+				if strict || s.on("dingtalk.allowlistOnly") {
 					a.chIDList(c, p, st, "dingtalk", "allowedChatIds", nil, q("chatAllowlist", "Group Allowlist"), "", q("chatIdPlaceholder", "Group ID, e.g. cidxxxxx"), nil)
 				}
 			})
@@ -227,7 +238,9 @@ func chDingtalkConn(c *ui.Context, p *theme.Palette, dt *chDingtalkState, q func
 
 // chDingtalkBlocked is chFeishuBlocked for the DingTalk lists.
 func (a *App) chDingtalkBlocked(c *ui.Context, p *theme.Palette, st *chState, key string, ids []string) {
-	if st.dt.status == nil {
+	// Administrator access always requires explicit entry. Never suggest a
+	// blocked staff ID as a UnionID after switching policies.
+	if st.dt.status == nil || key == "adminUnionIds" {
 		return
 	}
 	a.chBlockedChips(c, p, "dingtalk", key, ids, st.dt.status.Blocked)

@@ -30,6 +30,7 @@ func TestI960DingtalkPage(t *testing.T) {
 				"blocked": []any{
 					map[string]any{"kind": "user", "id": "staff-9", "preview": "hi", "at": last},
 					map[string]any{"kind": "group", "id": "cidG==", "preview": "yo", "at": last},
+					map[string]any{"kind": "union", "id": "union-1", "preview": "Ann", "at": last},
 				}}
 			if !connected {
 				st["lastError"] = "DingTalk: the gateway refused the ticket"
@@ -96,6 +97,31 @@ func TestI960DingtalkPage(t *testing.T) {
 	sh.frames(5)
 	if sh.tt.HasText(userChip) {
 		t.Error("an allowlisted sender is still offered")
+	}
+
+	unionChip := "“Ann” — union-1"
+	if sh.tt.HasText(unionChip) {
+		t.Fatal("UnionID offered in the legacy list")
+	}
+	chUpdate(&sh.a.sw, "dingtalk", "strictAccess", true)
+	for _, want := range []string{"Require UnionID", "Member UnionIDs", "Administrator UnionIDs", "Group Allowlist", unionChip} {
+		waitText(want)
+	}
+	if sh.tt.HasText("User Allowlist") || sh.tt.HasText(userChip) {
+		t.Fatal("legacy controls still available in strict mode")
+	}
+	sh.click(t, unionChip)
+	sh.frames(5)
+	if got := chStrList(sh.a.sw.get("dingtalk.allowedUnionIds")); strings.Join(got, ",") != "union-1" {
+		t.Fatalf("member list %v", got)
+	}
+	if len(chStrList(sh.a.sw.get("dingtalk.adminUnionIds"))) != 0 || sh.tt.HasText(unionChip) {
+		t.Fatal("a blocked sender was offered or granted admin access")
+	}
+	chUpdate(&sh.a.sw, "dingtalk", "strictAccess", false)
+	waitText("User Allowlist")
+	if got := chStrList(sh.a.sw.get("dingtalk.allowedUserIds")); strings.Join(got, ",") != "staff-9" {
+		t.Fatalf("legacy IDs changed %v", got)
 	}
 
 	mu.Lock()

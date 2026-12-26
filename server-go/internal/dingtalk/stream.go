@@ -234,6 +234,9 @@ type Message struct {
 	ConversationName string `json:"conversationTitle"`
 	SenderID         string `json:"senderId"`
 	SenderStaffID    string `json:"senderStaffId"`
+	SenderUnionID    string `json:"senderUnionId"`
+	SenderCorpID     string `json:"senderCorpId"`
+	ChatbotCorpID    string `json:"chatbotCorpId"`
 	SenderNick       string `json:"senderNick"`
 	RobotCode        string `json:"robotCode"`
 	ChatbotUserID    string `json:"chatbotUserId"`

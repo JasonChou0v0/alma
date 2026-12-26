@@ -3599,6 +3599,12 @@
             "conversationIdPlaceholder": "例：wxid_xxxxx"
         },
         "dingtalk": {
+            "strictAccess": "UnionID で認証する",
+            "strictAccessDescription": "一般メンバーはテキストチャットのみ利用できます。グループも許可リストへの登録が必要です。オフにすると従来の権限が復元され、エージェントのツールを利用できる場合があります。",
+            "memberList": "メンバーの UnionID",
+            "memberHint": "空の場合は全員を拒否します。社員 ID は無効です。組織内の個別チャットで ID が不足する場合はメンバー情報の読み取り権限を付与してください。",
+            "adminList": "管理者の UnionID",
+            "adminHint": "両方のリストに登録されたメンバーだけがエージェントとファイルにフルアクセスできます。グループ内の返信は全員に表示されます。",
             "brand": "DingTalk",
             "bot": "DingTalk ボット",
             "enableBot": "DingTalk ボットを有効にする",

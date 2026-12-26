@@ -3645,6 +3645,12 @@
             "conversationIdPlaceholder": "例如 wxid_xxxxx"
         },
         "dingtalk": {
+            "strictAccess": "强制使用 UnionID 鉴权",
+            "strictAccessDescription": "普通成员仅可文字聊天。群聊还需通过群白名单。关闭后恢复旧权限，可能允许直接使用 Agent 工具。",
+            "memberList": "成员 UnionID 白名单",
+            "memberHint": "留空将拒绝所有人。请填 UnionID，员工 ID 无效。若同企业私聊缺少 UnionID，请开通成员信息读取权限。",
+            "adminList": "管理员 UnionID",
+            "adminHint": "同时位于两份名单的成员可使用完整 Agent 和文件功能。群内回复对全群可见。",
             "brand": "钉钉",
             "bot": "钉钉机器人",
             "enableBot": "启用钉钉机器人",
