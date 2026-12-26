@@ -1,6 +1,8 @@
 ---
 name: bots
 description: Collaborate across multiple persistent personal bots — consult a specialist bot (`alma bot consult`), delegate async work to another bot (`alma bot ask`), run multi-bot Rooms with shared Goals and task DAGs (`alma room …`), or propose new bots for the user. Use whenever working with peer bots, inside a Bot Room, or when a task benefits from another persistent bot's specialty and memory.
+description-zh: 与多个常驻个人机器人协作。可向专长机器人咨询、异步委派任务、在多人房间中管理共同目标和任务依赖，或为用户建议新机器人。适合需要其他机器人专长和记忆的任务。
+description-ja: 複数の常駐型パーソナルボットと連携します。専門ボットへの相談や非同期の依頼、ルームでの共通目標とタスクの依存関係の管理、新しいボットの提案に使えます。他のボットの専門知識や記憶を活用したい場合に適しています。
 allowed-tools:
   - Bash
 ---
