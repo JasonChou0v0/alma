@@ -21,6 +21,7 @@ type memberKey struct {
 type memberRequest struct {
 	text   string
 	target Target
+	action memberAction
 }
 
 type memberSession struct {
@@ -44,7 +45,11 @@ func (b *bridge) handleMember(m *Message) {
 	cmd := strings.ToLower(strings.TrimSpace(text))
 	switch cmd {
 	case "/help", "/start":
-		b.reply(target, "纯文字聊天，不使用工具。/new 清空你在这里的对话，/stop 取消正在生成和排队的消息。")
+		if g, ok := b.set.grants[key.union]; ok {
+			b.reply(target, g.help(key.group))
+		} else {
+			b.reply(target, "纯文字聊天，不使用工具。/new 清空你在这里的对话，/stop 取消正在生成和排队的消息。")
+		}
 		return
 	case "/new", "/reset", "/clear", "/stop":
 		b.mu.Lock()
@@ -70,15 +75,16 @@ func (b *bridge) handleMember(m *Message) {
 		}
 		return
 	}
-	if len(attachments) != 0 || text == "" || strings.HasPrefix(cmd, "/") {
-		b.reply(target, "当前仅支持文字聊天，请发送 /help 查看命令。")
+	action, valid := memberCommand(m, text, attachments)
+	if !valid || (action.kind != "" && !b.set.grants[key.union].allows(key, action)) {
+		b.reply(target, "不支持该消息或未获授权，请发送 /help 查看可用功能。")
 		return
 	}
 	if cut16(text, maxMemberText) != text {
 		b.reply(target, "消息过长，请分段发送。")
 		return
 	}
-	if !b.enqueueMember(key, memberRequest{text, target}) {
+	if !b.enqueueMember(key, memberRequest{text: text, target: target, action: action}) {
 		b.reply(target, "当前消息较多，请稍后再试。")
 	}
 }
@@ -152,7 +158,9 @@ func (b *bridge) runMember(ctx context.Context, key memberKey, s *memberSession)
 			cancel()
 		}
 		var answer string
-		if generate := b.s.cfg.MemberText; generate != nil && model != "" && ctx.Err() == nil {
+		if req.action.kind != "" {
+			answer = b.runAction(ctx, key, req.action, model)
+		} else if generate := b.s.cfg.MemberText; generate != nil && model != "" && ctx.Err() == nil {
 			call, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			result, err := generate(call, model, history, req.text)
 			if err == nil && call.Err() == nil {
@@ -167,7 +175,9 @@ func (b *bridge) runMember(ctx context.Context, key memberKey, s *memberSession)
 			continue
 		}
 		ok := answer != ""
-		if !ok {
+		if !ok && req.action.kind != "" {
+			answer = "操作未能完成，请检查授权、输入和服务配置。"
+		} else if !ok {
 			answer = "纯聊天模型暂不可用，请联系管理员检查模型配置。"
 		} else if short := cut16(answer, maxMemberText); short != answer {
 			answer = short + "…"
@@ -183,7 +193,8 @@ func (b *bridge) runMember(ctx context.Context, key memberKey, s *memberSession)
 			continue
 		}
 		b.mu.Lock()
-		if ok && ctx.Err() == nil && b.members[key] == s {
+		// Never put privileged inputs or results into ordinary chat memory.
+		if ok && req.action.kind == "" && ctx.Err() == nil && b.members[key] == s {
 			s.history = append(s.history, Exchange{req.text, answer})
 			if len(s.history) > maxMemberHistory {
 				s.history = slices.Delete(s.history, 0, 1)

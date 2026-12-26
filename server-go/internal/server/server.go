@@ -1856,8 +1856,14 @@ func New(cfg Config) *Server {
 	channels.Register(r, s.DB)
 	// yetone/alma-releases#960: the DingTalk robot (Stream mode). Node has
 	// none, so its routes always answer.
+	dingModels := &toolgen.Service{DB: s.DB, Net: &providers.Streamer{DB: s.DB, ResolveSystemProxy: s.systemProxy}}
 	s.Dingtalk = dingtalk.New(dingtalk.Config{
-		MemberText: dingtalkMemberText(&toolgen.Service{DB: s.DB, Net: &providers.Streamer{DB: s.DB, ResolveSystemProxy: s.systemProxy}}),
+		MemberText:   dingtalkMemberText(dingModels),
+		MemberVision: dingtalkVision(dingModels),
+		MemberSkill:  s.Skills.ApprovedText,
+		MemberSearch: func(ctx context.Context, query string) (string, error) {
+			return turns.PublicSearch(ctx, providers.GlobalClient(s.DB), query)
+		},
 
 		DB:       s.DB,
 		Settings: s.Settings.Stored,

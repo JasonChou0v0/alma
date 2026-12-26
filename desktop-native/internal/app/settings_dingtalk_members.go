@@ -58,6 +58,7 @@ type dtAccess uint8
 const (
 	dtBlocked dtAccess = iota
 	dtMember
+	dtTrusted
 	dtAdmin
 	dtInactive // administrator-only or malformed legacy entry, no access
 )
@@ -72,6 +73,7 @@ type dtMemberState struct {
 	page              int
 	pendingID, verify string
 	from, to          dtAccess
+	editor            *dtGrantEditor
 }
 
 func dtText(key, fallback string, args ...any) string {
@@ -106,6 +108,7 @@ func dtPeople(s *settingsWindow, status *api.CHDingtalkStatus, query string) []d
 		}
 		rows = append(rows, dtPerson{row, role})
 	}
+	grants := dtGrants(s)
 	adminSet := make(map[string]bool, len(admins))
 	for _, id := range admins {
 		adminSet[id] = true
@@ -116,6 +119,8 @@ func dtPeople(s *settingsWindow, status *api.CHDingtalkStatus, query string) []d
 			add(id, dtInactive)
 		case adminSet[id]:
 			add(id, dtAdmin)
+		case grants[id].active():
+			add(id, dtTrusted)
 		default:
 			add(id, dtMember)
 		}
@@ -164,11 +169,12 @@ func dtChangeRole(s *settingsWindow, id string, to dtAccess, verify string) bool
 	default:
 		return false
 	}
-	chUpdateFields(s, "dingtalk", map[string]any{"allowedUnionIds": chAnyList(members), "adminUnionIds": chAnyList(admins)})
+	chUpdateFields(s, "dingtalk", map[string]any{"allowedUnionIds": chAnyList(members), "adminUnionIds": chAnyList(admins), "trustedMembers": dtWithoutGrant(s, id)})
 	return true
 }
 
-func (a *App) chDingtalkMembers(c *ui.Context, p *theme.Palette, dt *chDingtalkState) {
+func (a *App) chDingtalkMembers(c *ui.Context, p *theme.Palette, st *chState) {
+	dt := &st.dt
 	s, form := &a.sw, &dt.members
 	chCard(c, p, sgStackY, func() {
 		sLabel(c, p, dtText("memberList", "Members and access"))
@@ -199,16 +205,18 @@ func (a *App) chDingtalkMembers(c *ui.Context, p *theme.Palette, dt *chDingtalkS
 		form.page = min(form.page, last)
 		start := form.page * pageSize
 		for _, person := range rows[start:min(start+pageSize, len(rows))] {
-			dtMemberRow(c.Key("person-"+person.UnionID), p, s, form, person)
+			a.dtMemberRow(c.Key("person-"+person.UnionID), p, st, person)
 		}
 		if last > 0 {
 			ui.Row(c).AlignItems(ui.Center).Gap(sgIconX).Children(func() {
 				if chSmallButton(c, p, dtText("prevPage", "Previous"), form.page == 0, false).Clicked() {
+					form.editor = nil
 					form.page--
 					form.pendingID, form.verify = "", ""
 				}
 				sDesc(c, p, fmt.Sprintf("%d / %d", form.page+1, last+1), 0)
 				if chSmallButton(c, p, dtText("nextPage", "Next"), form.page == last, false).Clicked() {
+					form.editor = nil
 					form.page++
 					form.pendingID, form.verify = "", ""
 				}
@@ -217,12 +225,15 @@ func (a *App) chDingtalkMembers(c *ui.Context, p *theme.Palette, dt *chDingtalkS
 	})
 }
 
-func dtMemberRow(c *ui.Context, p *theme.Palette, s *settingsWindow, form *dtMemberState, person dtPerson) {
+func (a *App) dtMemberRow(c *ui.Context, p *theme.Palette, st *chState, person dtPerson) {
+	s, form := &a.sw, &st.dt.members
 	id := person.UnionID
 	label := dtText("pendingRole", "Not authorized")
 	switch person.role {
 	case dtMember:
 		label = dtText("chatRole", "Chat only")
+	case dtTrusted:
+		label = dtText("trustedRole", "Trusted member")
 	case dtAdmin:
 		label = dtText("adminRole", "Administrator")
 	case dtInactive:
@@ -246,6 +257,10 @@ func dtMemberRow(c *ui.Context, p *theme.Palette, s *settingsWindow, form *dtMem
 			seen = chAgo(person.LastSeenAt, true)
 		}
 		sDesc(c, p, dtText("senderDetails", "Organization {{org}} · Last contact {{ago}}", "org", org, "ago", seen), 0)
+		if form.editor != nil && form.editor.id == id && (person.role == dtMember || person.role == dtTrusted) {
+			dtGrantPanel(c.Key("grant"), p, s, st)
+			return
+		}
 		if form.pendingID == id && form.from == person.role {
 			if form.to == dtAdmin {
 				sDesc(c, p, dtText("adminHint", "Admins have full Agent and file access. Group replies are public to the group. Re-enter the UnionID to confirm."), 0)
@@ -273,8 +288,15 @@ func dtMemberRow(c *ui.Context, p *theme.Palette, s *settingsWindow, form *dtMem
 					dtChangeRole(s, id, dtMember, "")
 				}
 				return
-			case dtMember:
+			case dtMember, dtTrusted:
+				if chSmallButton(c, p, dtText("trustEdit", "Permissions"), dtRobot(s) == "", false).Clicked() {
+					a.openDTGrant(st, id)
+				}
+				if person.role == dtTrusted && chSmallButton(c, p, dtText("demote", "Limit to chat"), false, false).Clicked() {
+					dtChangeRole(s, id, dtMember, "")
+				}
 				if chSmallButton(c, p, dtText("makeAdmin", "Grant admin"), false, false).Clicked() {
+					form.editor = nil
 					form.pendingID, form.from, form.to, form.verify = id, person.role, dtAdmin, ""
 				}
 			case dtAdmin:
@@ -283,6 +305,7 @@ func dtMemberRow(c *ui.Context, p *theme.Palette, s *settingsWindow, form *dtMem
 				}
 			}
 			if chDangerButton(c, p, dtText("revoke", "Remove"), 24, false, false, nil).Clicked() {
+				form.editor = nil
 				form.pendingID, form.from, form.to, form.verify = id, person.role, dtBlocked, ""
 			}
 		})

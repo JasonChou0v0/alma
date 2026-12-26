@@ -9,7 +9,6 @@ package dingtalk
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -52,7 +51,10 @@ type Config struct {
 	// Backoff is the Stream's first wait before dialling again (0: 2 s).
 	Backoff time.Duration
 	// MemberText is a direct, tool-free model call. Never use the Agent as a fallback.
-	MemberText MemberText
+	MemberText   MemberText
+	MemberSearch func(context.Context, string) (string, error)
+	MemberSkill  func(context.Context, string, string) (string, error)
+	MemberVision func(context.Context, string, string, []byte, string) (string, error)
 }
 
 // Service is the server's DingTalk slot.
@@ -94,6 +96,7 @@ type Settings struct {
 	// StrictAccess supersedes both legacy switches and sender identifiers.
 	StrictAccess                   bool
 	AllowedUnionIDs, AdminUnionIDs []string
+	grants                         map[string]grant
 }
 
 // ReadSettings reads settings.dingtalk.
@@ -115,6 +118,7 @@ func ReadSettings(st *jsonx.Object) Settings {
 	s.StrictAccess = d.Has("strictAccess") && d.Val("strictAccess") != false
 	s.AllowedUnionIDs = ids(d.Val("allowedUnionIds"))
 	s.AdminUnionIDs = ids(d.Val("adminUnionIds"))
+	s.grants = readGrants(s, d.Val("trustedMembers"))
 	return s
 }
 
@@ -267,7 +271,7 @@ func (s *Service) Status() *jsonx.Object {
 	if b.set.StrictAccess {
 		// The settings view may already be editing another robot while the
 		// previous Stream is still running. Only expose a comparison key.
-		st.Set("directoryKey", fmt.Sprintf("%x", sha256.Sum256([]byte(b.set.ClientID))))
+		st.Set("directoryKey", robotKey(b.set.ClientID))
 		st.Set("recentSenders", senders)
 	}
 	return st
@@ -502,7 +506,7 @@ func (b *bridge) handle(m *Message) error {
 			b.logf("no verified UnionID; check address book read permission and visibility for same-organization DMs")
 		}
 		return nil
-	case member:
+	case member, trusted:
 		b.handleMember(m)
 		return nil
 	case agent:

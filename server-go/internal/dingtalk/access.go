@@ -21,6 +21,7 @@ type accessRole uint8
 const (
 	denied accessRole = iota
 	member
+	trusted
 	agent
 )
 
@@ -54,6 +55,9 @@ func (s Settings) role(m *Message) accessRole {
 	}
 	if slices.Contains(s.AdminUnionIDs, m.SenderUnionID) {
 		return agent
+	}
+	if _, ok := s.grants[m.SenderUnionID]; ok {
+		return trusted
 	}
 	return member
 }

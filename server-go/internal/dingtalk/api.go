@@ -324,9 +324,7 @@ func (a *API) Upload(ctx context.Context, kind, path string) (string, error) {
 	return out.MediaID, nil
 }
 
-// Download saves a file a user sent (its downloadCode) under dir, and
-// returns the path.
-func (a *API) Download(ctx context.Context, code, dir, name string) (string, error) {
+func (a *API) downloadURL(ctx context.Context, code string) (string, error) {
 	tok, err := a.Token(ctx)
 	if err != nil {
 		return "", err
@@ -341,7 +339,17 @@ func (a *API) Download(ctx context.Context, code, dir, name string) (string, err
 	if out.DownloadURL == "" {
 		return "", errors.New("DingTalk: no download url in the answer")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", out.DownloadURL, nil)
+	return out.DownloadURL, nil
+}
+
+// Download saves a file a user sent (its downloadCode) under dir, and
+// returns the path.
+func (a *API) Download(ctx context.Context, code, dir, name string) (string, error) {
+	endpoint, err := a.downloadURL(ctx, code)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return "", err
 	}

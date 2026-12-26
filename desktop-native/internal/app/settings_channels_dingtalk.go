@@ -126,7 +126,7 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 				a.chModelField(c.Key("dt-model"), p, st, "dingtalk", i18n.T("settings.weixin.defaultModel", "Default Model"),
 					q("defaultModelDescription", "AI model for DingTalk conversations. Falls back to the global default if not set."), i18n.T("settings.weixin.selectModelPlaceholder", "Select model..."))
 				strict := s.on("dingtalk.strictAccess")
-				if chSwitchRow(c, p, q("strictAccess", "Require UnionID"), q("strictAccessDescription", "Members can only chat. Groups must also be listed. Turning this off restores legacy access, including Agent tools."), strict, nil) {
+				if chSwitchRow(c, p, q("strictAccess", "Require UnionID"), q("strictAccessDescription", "Members start with chat only. Grant individual permissions below. Groups must also be listed. Turning this off restores legacy access, including Agent tools."), strict, nil) {
 					chUpdate(s, "dingtalk", "strictAccess", !strict)
 				}
 				if !strict {
@@ -146,7 +146,7 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 			return
 		}
 		if s.on("dingtalk.strictAccess") {
-			a.chDingtalkMembers(c.Key("dt-members"), p, dt)
+			a.chDingtalkMembers(c.Key("dt-members"), p, st)
 		}
 		a.chBindings(c.Key("dt-bind"), p, st, "dingtalk", "Chat ID", "e.g. cidxxxxx")
 	})

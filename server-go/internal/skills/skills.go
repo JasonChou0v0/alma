@@ -437,9 +437,18 @@ func (s *Service) ensureLoaded(ctx context.Context, db *sql.DB) error {
 // load is loadSkills (force: refresh). It returns the merged list, in
 // merge order. On an error the cache is left as it was.
 func (s *Service) load(ctx context.Context, db *sql.DB, ws wsKey, force bool) ([]*jsonx.Object, error) {
-	disabled := disabledFolders(db)
+	return s.catalog(ctx, db, ws, force, false)
+}
+
+// A read-only catalog is a fresh snapshot for delegated skill access. It
+// leaves agent copies and the ordinary turn cache alone and requires state.
+func (s *Service) catalog(ctx context.Context, db *sql.DB, ws wsKey, force, readOnly bool) ([]*jsonx.Object, error) {
+	disabled, err := folderState(db)
+	if readOnly && err != nil {
+		return nil, err
+	}
 	disKey := strings.Join(disabled, ",")
-	if !force && len(s.byID) > 0 && !s.loadedAt.IsZero() && time.Since(s.loadedAt) < cacheTTL && ws == s.lastWS && disKey == s.lastDis {
+	if !readOnly && !force && len(s.byID) > 0 && !s.loadedAt.IsZero() && time.Since(s.loadedAt) < cacheTTL && ws == s.lastWS && disKey == s.lastDis {
 		return s.sorted(), nil // only list reads a hit, and it sorts
 	}
 	home, err := s.home()
@@ -464,7 +473,9 @@ func (s *Service) load(ctx context.Context, db *sql.DB, ws wsKey, force bool) ([
 	if s.bundledDir != "" {
 		bundled = scanDir(s.bundledDir, "bundled")
 	}
-	refreshAgentCopies(bundled, agentDirs(home)) // agentcopy.go (Discord: royce)
+	if !readOnly {
+		refreshAgentCopies(bundled, agentDirs(home)) // agentcopy.go (Discord: royce)
+	}
 	personal := scanDir(filepath.Join(home, ".config", "alma", "skills"), "personal")
 	var claudeCode, codex, agents, marketplace []*jsonx.Object
 	if !off["claudeCode"] {
@@ -550,7 +561,7 @@ func (s *Service) load(ctx context.Context, db *sql.DB, ws wsKey, force bool) ([
 	}
 	all := byName.values()
 
-	states, statesInOrder, err := readStates(db)
+	states, statesInOrder, err := readStates(db, readOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -574,6 +585,9 @@ func (s *Service) load(ctx context.Context, db *sql.DB, ws wsKey, force bool) ([
 			sk.Set("updatedAt", now)
 		}
 		merged = append(merged, sk)
+	}
+	if readOnly {
+		return merged, nil
 	}
 
 	s.byID = map[string]*jsonx.Object{}
@@ -632,9 +646,12 @@ type state struct {
 // readStates is getAllSkillStates (ORDER BY sort_order). A failed read is
 // no states, as in Node (logged and ignored); a row Node would hand on
 // with another type is left to Node.
-func readStates(db *sql.DB) (map[string]state, []state, error) {
+func readStates(db *sql.DB, strict bool) (map[string]state, []state, error) {
 	rows, err := db.Query(`SELECT "id", "path", "enabled", "sort_order", "updated_at" FROM "skills" ORDER BY "skills"."sort_order" ASC`)
 	if err != nil {
+		if strict {
+			return nil, nil, err
+		}
 		return map[string]state{}, nil, nil
 	}
 	defer rows.Close()
@@ -676,6 +693,9 @@ func readStates(db *sql.DB) (map[string]state, []state, error) {
 		l = append(l, st)
 	}
 	if rows.Err() != nil {
+		if strict {
+			return nil, nil, rows.Err()
+		}
 		return map[string]state{}, nil, nil
 	}
 	return m, l, nil
@@ -753,24 +773,26 @@ func saveState(ctx context.Context, db *sql.DB, id, path string, enabled bool, s
 	return tx.Commit()
 }
 
-// disabledFolders is the setDisabledFoldersSource callback: the external
-// folders settings.skillFolders turns off, sorted (the cache key).
-func disabledFolders(db *sql.DB) []string {
+// folderState returns the sorted set of disabled external folders.
+func folderState(db *sql.DB) ([]string, error) {
 	var data string
 	if err := db.QueryRow(`SELECT "settings_data" FROM "app_settings" WHERE "id" = 'default'`).Scan(&data); err != nil {
-		return nil
+		return nil, errDefer
 	}
 	v, err := jsonx.Parse([]byte(data))
 	if err != nil {
-		return nil
+		return nil, errDefer
 	}
 	o, _ := jsonx.AsObject(v)
 	if o == nil {
-		return nil
+		return nil, errDefer
 	}
 	f, _ := jsonx.AsObject(o.Val("skillFolders"))
 	if f == nil {
-		return nil
+		if o.Has("skillFolders") && o.Val("skillFolders") != nil {
+			return nil, errDefer
+		}
+		return nil, nil
 	}
 	var out []string
 	for _, k := range []string{"agents", "claudeCode", "claudePlugins", "codex"} { // sorted
@@ -778,7 +800,7 @@ func disabledFolders(db *sql.DB) []string {
 			out = append(out, k)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // remoteHost is resolveHostIdForPath: the workspace row's remote host.
