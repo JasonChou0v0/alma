@@ -27,6 +27,9 @@ func TestI960DingtalkPage(t *testing.T) {
 		case "/api/dingtalk/status":
 			last := time.Now().Add(-2 * time.Minute).UnixMilli()
 			st := map[string]any{"running": true, "connected": connected, "startedAt": last, "lastEventTime": last, "lastError": nil,
+				"recentSenders": []any{
+					map[string]any{"unionId": "union-1", "nick": "Ann", "corpId": "acme", "lastSeenAt": last},
+				},
 				"blocked": []any{
 					map[string]any{"kind": "user", "id": "staff-9", "preview": "hi", "at": last},
 					map[string]any{"kind": "group", "id": "cidG==", "preview": "yo", "at": last},
@@ -99,24 +102,46 @@ func TestI960DingtalkPage(t *testing.T) {
 		t.Error("an allowlisted sender is still offered")
 	}
 
-	unionChip := "“Ann” — union-1"
-	if sh.tt.HasText(unionChip) {
+	if sh.tt.HasText("union-1") || sh.tt.HasText("Allow chat") {
 		t.Fatal("UnionID offered in the legacy list")
 	}
 	chUpdate(&sh.a.sw, "dingtalk", "strictAccess", true)
-	for _, want := range []string{"Require UnionID", "Member UnionIDs", "Administrator UnionIDs", "Group Allowlist", unionChip} {
+	for _, want := range []string{"Require UnionID", "Members and access", "Group Allowlist", "Ann", "union-1", "Not authorized", "Organization acme · Last contact 2m ago", "Allow chat"} {
 		waitText(want)
 	}
-	if sh.tt.HasText("User Allowlist") || sh.tt.HasText(userChip) {
-		t.Fatal("legacy controls still available in strict mode")
+	if sh.tt.HasText("User Allowlist") || sh.tt.HasText(userChip) || sh.tt.HasText("Grant admin") {
+		t.Fatal("legacy controls or direct promotion available for a blocked sender")
 	}
-	sh.click(t, unionChip)
-	sh.frames(5)
+	sh.click(t, "Allow chat")
+	waitText("Chat only")
 	if got := chStrList(sh.a.sw.get("dingtalk.allowedUnionIds")); strings.Join(got, ",") != "union-1" {
 		t.Fatalf("member list %v", got)
 	}
-	if len(chStrList(sh.a.sw.get("dingtalk.adminUnionIds"))) != 0 || sh.tt.HasText(unionChip) {
-		t.Fatal("a blocked sender was offered or granted admin access")
+	if len(chStrList(sh.a.sw.get("dingtalk.adminUnionIds"))) != 0 || sh.tt.HasText("Allow chat") {
+		t.Fatal("a blocked sender was granted admin access or offered twice")
+	}
+	sh.click(t, "Grant admin")
+	waitText("Confirm administrator")
+	st.dt.members.verify = "other-id"
+	sh.frames(3)
+	sh.click(t, "Confirm administrator")
+	sh.frames(3)
+	if len(chStrList(sh.a.sw.get("dingtalk.adminUnionIds"))) != 0 {
+		t.Fatal("accepted a mismatched ID")
+	}
+	st.dt.members.verify = "union-1"
+	sh.frames(3)
+	sh.click(t, "Confirm administrator")
+	waitText("Administrator")
+	chShot(sh.tt, "dingtalk-members.png")
+	sh.click(t, "Limit to chat")
+	waitText("Chat only")
+	sh.click(t, "Remove access")
+	waitText("Confirm removal")
+	sh.click(t, "Confirm removal")
+	sh.frames(5)
+	if len(chStrList(sh.a.sw.get("dingtalk.allowedUnionIds")))+len(chStrList(sh.a.sw.get("dingtalk.adminUnionIds"))) != 0 {
+		t.Fatal("revoked principal still listed")
 	}
 	chUpdate(&sh.a.sw, "dingtalk", "strictAccess", false)
 	waitText("User Allowlist")

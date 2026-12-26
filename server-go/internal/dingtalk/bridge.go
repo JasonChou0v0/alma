@@ -9,6 +9,7 @@ package dingtalk
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -56,49 +57,12 @@ type Config struct {
 
 // Service is the server's DingTalk slot.
 type Service struct {
-	cfg  Config
-	life sync.Mutex // boot / restart / close, one at a time
-	mu   sync.Mutex
-	b    *bridge
-	// blocked are the senders and groups the allowlist turned away lately,
-	// latest first: Settings offers each for the list. A restart keeps them.
-	blocked []*jsonx.Object
-}
-
-// blockedMax is how many turned-away senders and groups Settings is shown.
-const blockedMax = 10
-
-// noteBlocked keeps the latest turned-away sender or group first, once each.
-func (s *Service) noteBlocked(kind, id, preview string, at int64) {
-	if id == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := []*jsonx.Object{obj("kind", kind, "id", id, "preview", preview, "at", float64(at))}
-	for _, b := range s.blocked {
-		if b.Val("kind") == kind && b.Val("id") == id {
-			continue
-		}
-		next = append(next, b)
-	}
-	if len(next) > blockedMax {
-		next = next[:blockedMax]
-	}
-	s.blocked = next
-}
-
-func (s *Service) blockedList() []any {
-	if s == nil {
-		return []any{}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]any, 0, len(s.blocked))
-	for _, b := range s.blocked {
-		out = append(out, b)
-	}
-	return out
+	cfg       Config
+	life      sync.Mutex // boot / restart / close, one at a time
+	mu        sync.Mutex
+	b         *bridge
+	directory senderDirectory // protected by mu, scoped to this robot and access mode
+	restartID uint64          // protected by life, invalidates queued restarts on shutdown
 }
 
 // New makes the service; nothing starts before Boot.
@@ -210,10 +174,14 @@ func (s *Service) initialize() {
 	set := ReadSettings(s.settings(ctx))
 	cancel()
 	if !set.Enabled || set.ClientID == "" || set.ClientSecret == "" {
+		s.mu.Lock()
+		s.directory = senderDirectory{}
+		s.mu.Unlock()
 		return
 	}
 	b := newBridge(s, set)
 	s.mu.Lock()
+	s.directory.bind(set)
 	s.b = b
 	s.mu.Unlock()
 	go b.start()
@@ -229,11 +197,6 @@ func (s *Service) SettingsWritten(previous, current *jsonx.Object) {
 		prev = previous.Val("dingtalk")
 	}
 	if jsonx.MarshalString(prev) != jsonx.MarshalString(current.Val("dingtalk")) {
-		// Invalidate the old policy synchronously. A lookup, queued message or
-		// completion must not outlive the policy that admitted it.
-		s.life.Lock()
-		s.stopBridge()
-		s.life.Unlock()
 		s.Restart()
 	}
 }
@@ -243,11 +206,19 @@ func (s *Service) Restart() {
 	if s == nil {
 		return
 	}
+	// Cancel the old policy before returning. Only the last scheduled
+	// restart may open a Stream or publish a new directory snapshot.
+	s.life.Lock()
+	s.restartID++
+	id := s.restartID
+	s.stopBridge()
+	s.life.Unlock()
 	go func() {
 		s.life.Lock()
 		defer s.life.Unlock()
-		s.stopBridge()
-		s.initialize()
+		if id == s.restartID {
+			s.initialize()
+		}
 	}()
 }
 
@@ -256,7 +227,13 @@ func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.life.Lock()
+	defer s.life.Unlock()
+	s.restartID++
 	s.stopBridge()
+	s.mu.Lock()
+	s.directory = senderDirectory{}
+	s.mu.Unlock()
 }
 
 func (s *Service) stopBridge() {
@@ -269,21 +246,30 @@ func (s *Service) stopBridge() {
 	}
 }
 
-// Status is GET /api/dingtalk/status.
+// Status is GET /api/dingtalk/status. Read connection and directory from
+// the same service generation without holding both locks at once.
 func (s *Service) Status() *jsonx.Object {
 	var b *bridge
+	blocked, senders := []any{}, []any{}
 	if s != nil {
 		s.mu.Lock()
 		b = s.b
+		if b != nil {
+			blocked, senders = s.directory.snapshot(s.cfg.Now())
+		}
 		s.mu.Unlock()
 	}
-	var st *jsonx.Object
 	if b == nil {
-		st = obj("running", false, "connected", false, "startedAt", nil, "lastEventTime", nil, "lastError", nil)
-	} else {
-		st = b.status()
+		return obj("running", false, "connected", false, "startedAt", nil, "lastEventTime", nil, "lastError", nil, "blocked", blocked)
 	}
-	st.Set("blocked", s.blockedList())
+	st := b.status()
+	st.Set("blocked", blocked)
+	if b.set.StrictAccess {
+		// The settings view may already be editing another robot while the
+		// previous Stream is still running. Only expose a comparison key.
+		st.Set("directoryKey", fmt.Sprintf("%x", sha256.Sum256([]byte(b.set.ClientID))))
+		st.Set("recentSenders", senders)
+	}
 	return st
 }
 
@@ -508,9 +494,13 @@ func (b *bridge) handle(m *Message) error {
 	if !b.policyCurrent() {
 		return nil
 	}
-	switch b.set.role(m) {
+	role := b.set.role(m)
+	b.recordSender(m, role)
+	switch role {
 	case denied:
-		b.blockedSender(m)
+		if b.set.StrictAccess && !validUnionID(m.SenderUnionID) {
+			b.logf("no verified UnionID; check address book read permission and visibility for same-organization DMs")
+		}
 		return nil
 	case member:
 		b.handleMember(m)

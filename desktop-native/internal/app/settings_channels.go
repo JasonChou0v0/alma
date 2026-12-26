@@ -130,6 +130,12 @@ func chAnyList(l []string) []any {
 // chUpdate is update<X>({key: v}): onUpdate({x: {...x, key: v}}), the
 // section written whole.
 func chUpdate(s *settingsWindow, section, key string, v any) {
+	chUpdateFields(s, section, map[string]any{key: v})
+}
+
+// Write related fields together. A role change must never save a state in
+// which only one of the membership and administrator lists has changed.
+func chUpdateFields(s *settingsWindow, section string, fields map[string]any) {
 	m := map[string]any{}
 	if cur, ok := s.get(section).(map[string]any); ok {
 		for k, e := range cur {
@@ -150,11 +156,10 @@ func chUpdate(s *settingsWindow, section, key string, v any) {
 		m["allowedUserIds"] = chAnyList(chStrList(m["allowedUserIds"]))
 		m["allowedChatIds"] = chAnyList(chStrList(m["allowedChatIds"]))
 		m["noMentionChatIds"] = chAnyList(chStrList(m["noMentionChatIds"]))
-	case "dingtalk":
-		m["allowedUserIds"] = chAnyList(chStrList(m["allowedUserIds"]))
-		m["allowedChatIds"] = chAnyList(chStrList(m["allowedChatIds"]))
 	}
-	m[key] = v
+	for key, value := range fields {
+		m[key] = value
+	}
 	s.set(section, m)
 }
 
@@ -381,6 +386,9 @@ func (a *App) chIDList(c *ui.Context, p *theme.Palette, st *chState, section, ke
 		st.idInput = map[string]string{}
 	}
 	ids := chStrList(s.get(section + "." + key))
+	if section == "dingtalk" {
+		ids = dtIDs(s.get(section + "." + key))
+	}
 	in := section + "." + key // each list's draft is its own
 	add := func() {
 		id := strings.TrimSpace(st.idInput[in])

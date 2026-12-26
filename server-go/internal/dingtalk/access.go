@@ -143,35 +143,6 @@ func (b *bridge) resetAgent(m *Message, stopOnly bool) error {
 	return nil
 }
 
-func (b *bridge) blockedSender(m *Message) {
-	if b.set.StrictAccess {
-		// Never offer legacy IDs for the UnionID list or expose message bodies.
-		if m.RobotCode != "" && m.RobotCode != b.set.ClientID {
-			return
-		}
-		if m.IsGroup() && !slices.Contains(b.set.AllowedChatIDs, m.ConversationID) {
-			b.s.noteBlocked("group", m.ConversationID, cut16(m.ConversationName, 60), b.nowMS())
-		} else if validUnionID(m.SenderUnionID) {
-			b.s.noteBlocked("union", m.SenderUnionID, cut16(m.SenderNick, 60), b.nowMS())
-		} else {
-			b.logf("no verified UnionID; check address book read permission and visibility for same-organization DMs")
-		}
-		return
-	}
-	kind, id, name := "user", m.UserID(), m.SenderNick
-	if m.IsGroup() {
-		kind, id, name = "group", m.ConversationID, m.ConversationName
-	}
-	preview, _ := m.Body()
-	if preview == "" {
-		preview = "[" + m.MsgType + "]"
-	}
-	if name != "" {
-		preview = name + ": " + preview
-	}
-	b.s.noteBlocked(kind, id, cut16(preview, 60), b.nowMS())
-}
-
 // Keep the real external_chat_id for delivery and workspace bindings. A
 // legacy shared thread must never become a privileged admin's context.
 func (b *bridge) threadOwner(m *Message) string {

@@ -677,11 +677,8 @@ func (a *App) chFeishuBlocked(c *ui.Context, p *theme.Palette, st *chState, bran
 // chip adding its id to section.key.
 func (a *App) chBlockedChips(c *ui.Context, p *theme.Palette, section, key string, ids []string, blocked []api.CHBlocked) {
 	kind := "user"
-	switch key {
-	case "allowedChatIds":
+	if key == "allowedChatIds" {
 		kind = "group"
-	case "allowedUnionIds":
-		kind = "union"
 	}
 	has := func(id string) bool {
 		for _, e := range ids {

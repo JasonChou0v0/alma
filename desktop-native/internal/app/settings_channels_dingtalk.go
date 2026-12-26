@@ -24,6 +24,8 @@ type chDingtalkState struct {
 	testOK     bool
 	testMsg    string
 	restarting bool
+	members    dtMemberState
+	clientID   string
 }
 
 func (a *App) chDingtalkFetch(dt *chDingtalkState) {
@@ -32,12 +34,17 @@ func (a *App) chDingtalkFetch(dt *chDingtalkState) {
 		return
 	}
 	dt.poll.busy = true
+	id := dt.clientID
 	go func() {
 		r, err := client.CHDingtalkStatusGet(a.ctx)
 		a.update(func() {
-			dt.poll.busy, dt.poll.at = false, time.Now()
+			dt.poll.busy = false
+			if dt.clientID != id {
+				return
+			}
+			dt.poll.at = time.Now()
 			dt.status = r
-			if err != nil {
+			if err != nil || !dtMatchesRobot(id, r) {
 				dt.status = nil
 			}
 		})
@@ -89,6 +96,13 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 	}
 	on := s.on("dingtalk.enabled")
 	id, secret := s.str("dingtalk.clientId"), s.str("dingtalk.clientSecret")
+	if dt.clientID != id {
+		dt.clientID, dt.status, dt.poll.at = id, nil, time.Time{}
+		dt.members = dtMemberState{}
+	}
+	if !on || !s.on("dingtalk.strictAccess") {
+		dt.members = dtMemberState{}
+	}
 	if on && a.client != nil && dt.poll.due(c, 5*time.Second) {
 		a.chDingtalkFetch(dt)
 	}
@@ -115,10 +129,7 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 				if chSwitchRow(c, p, q("strictAccess", "Require UnionID"), q("strictAccessDescription", "Members can only chat. Groups must also be listed. Turning this off restores legacy access, including Agent tools."), strict, nil) {
 					chUpdate(s, "dingtalk", "strictAccess", !strict)
 				}
-				if strict {
-					a.chIDList(c, p, st, "dingtalk", "allowedUnionIds", nil, q("memberList", "Member UnionIDs"), q("memberHint", "An empty list blocks everyone. Use UnionIDs, not staff IDs. For missing IDs in private chats, grant read access to member information."), "UnionID", nil)
-					a.chIDList(c, p, st, "dingtalk", "adminUnionIds", nil, q("adminList", "Administrator UnionIDs"), q("adminHint", "Only members on both lists have full Agent and file access. Group replies are visible to the whole group."), "UnionID", nil)
-				} else {
+				if !strict {
 					if wl := s.on("dingtalk.allowlistOnly"); chSwitchRow(c, p, q("allowlistOnly", "Only Answer the Allowlist"), q("allowlistOnlyDescription", "Only allowlisted users and allowlisted groups get a reply"), wl, nil) {
 						chUpdate(s, "dingtalk", "allowlistOnly", !wl)
 					}
@@ -133,6 +144,9 @@ func (a *App) chDingtalk(c *ui.Context, p *theme.Palette, st *chState) {
 		})
 		if !on {
 			return
+		}
+		if s.on("dingtalk.strictAccess") {
+			a.chDingtalkMembers(c.Key("dt-members"), p, dt)
 		}
 		a.chBindings(c.Key("dt-bind"), p, st, "dingtalk", "Chat ID", "e.g. cidxxxxx")
 	})
@@ -238,9 +252,7 @@ func chDingtalkConn(c *ui.Context, p *theme.Palette, dt *chDingtalkState, q func
 
 // chDingtalkBlocked is chFeishuBlocked for the DingTalk lists.
 func (a *App) chDingtalkBlocked(c *ui.Context, p *theme.Palette, st *chState, key string, ids []string) {
-	// Administrator access always requires explicit entry. Never suggest a
-	// blocked staff ID as a UnionID after switching policies.
-	if st.dt.status == nil || key == "adminUnionIds" {
+	if st.dt.status == nil || (key != "allowedUserIds" && key != "allowedChatIds") {
 		return
 	}
 	a.chBlockedChips(c, p, "dingtalk", key, ids, st.dt.status.Blocked)

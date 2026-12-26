@@ -408,15 +408,24 @@ func (c *Client) CHRaftStatus(ctx context.Context) (*CHRaftStatus, error) {
 	return &out, nil
 }
 
-// CHDingtalkStatus is GET /api/dingtalk/status (yetone/alma-releases#960):
-// the robot's Stream connection and who its allowlist turned away.
+// CHDingtalkSender is display metadata from a callback, never a role grant.
+type CHDingtalkSender struct {
+	UnionID    string `json:"unionId"`
+	Nick       string `json:"nick"`
+	CorpID     string `json:"corpId"`
+	LastSeenAt int64  `json:"lastSeenAt"`
+}
+
+// CHDingtalkStatus is GET /api/dingtalk/status (yetone/alma-releases#960).
 type CHDingtalkStatus struct {
-	Running       bool        `json:"running"`
-	Connected     bool        `json:"connected"`
-	StartedAt     *int64      `json:"startedAt"`
-	LastEventTime *int64      `json:"lastEventTime"`
-	LastError     string      `json:"lastError"`
-	Blocked       []CHBlocked `json:"blocked,omitempty"`
+	Running       bool               `json:"running"`
+	Connected     bool               `json:"connected"`
+	StartedAt     *int64             `json:"startedAt"`
+	LastEventTime *int64             `json:"lastEventTime"`
+	LastError     string             `json:"lastError"`
+	Blocked       []CHBlocked        `json:"blocked,omitempty"`
+	DirectoryKey  string             `json:"directoryKey,omitempty"`
+	RecentSenders []CHDingtalkSender `json:"recentSenders,omitempty"`
 }
 
 // CHDingtalkStatusGet is GET /api/dingtalk/status.
